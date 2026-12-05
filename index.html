@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0c0e12">
+<link rel="icon" href="data:,">
+<title>Board</title>
+<!-- Public shell only. Everything shown after unlocking is AES-GCM ciphertext in d/ and t/, opened in the browser. -->
+<style id="pstyle"></style>
+<style>
+:root{color-scheme:dark;--bg:#0c0e12;--panel:#13161c;--line:#232833;--text:#eceef2;--muted:#8a93a3;--acc:#6be39a}
+*{box-sizing:border-box;min-width:0}
+.top-bar h1{flex:none}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif}
+[hidden]{display:none!important}
+#lock{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px}
+.box{width:min(360px,100%);background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:26px 22px}
+.box svg{display:block;margin:0 auto 12px}
+.box h1{margin:0 0 4px;font-size:20px;text-align:center}
+.box p{margin:0 0 18px;color:var(--muted);font-size:13.5px;text-align:center}
+.box input[type=password]{width:100%;font-size:16px;padding:12px 14px;border-radius:11px;border:1px solid #2f3644;background:#0f1217;color:var(--text);outline:none}
+.box input[type=password]:focus{border-color:var(--acc)}
+.rem{display:flex;align-items:center;gap:9px;margin:14px 2px;color:#c9ced8;font-size:14px;min-height:30px}
+.rem input{width:20px;height:20px;accent-color:#2f9e62}
+.btn{width:100%;min-height:46px;border:0;border-radius:11px;background:#2f9e62;color:#fff;font:600 16px inherit;font-family:inherit;cursor:pointer}
+.btn:disabled{opacity:.6}
+.btn:focus-visible,#bar button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#msg{min-height:20px;margin-top:12px;text-align:center;font-size:13.5px;color:#ffb4ab}
+#bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:6px;padding:8px 12px;background:#0c0e12f2;
+ backdrop-filter:blur(8px);border-bottom:1px solid var(--line);font-size:13px}
+#bar button{min-height:36px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--text);font:inherit;cursor:pointer}
+#age{flex:1;color:var(--muted);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#age.stale{color:#ffcf6b}
+.jump{display:none}
+@media (max-width:1100px){.jump{display:inline-block}}
+@media (max-width:700px){
+ .top-bar{padding:12px 12px 0!important;flex-wrap:wrap;row-gap:2px}.top-bar h1{font-size:19px!important}.top-bar .sub{font-size:11.5px}
+ .wrap{padding:8px 8px 28px!important;gap:12px!important}
+ .chan{padding:10px 8px 4px!important}
+ .prow{grid-template-columns:minmax(0,1fr)!important;gap:2px!important}
+ .plabel{flex-direction:row!important;align-items:baseline;gap:8px!important}
+}
+</style>
+</head>
+<body>
+<div id="lock" hidden>
+  <form class="box" id="f" autocomplete="off">
+    <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#6be39a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>
+    <h1>Private board</h1>
+    <p>Enter the passphrase to open it.</p>
+    <input type="password" id="p" placeholder="Passphrase" aria-label="Passphrase" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <label class="rem"><input type="checkbox" id="rem" checked> Remember on this device</label>
+    <button class="btn" id="go" type="submit">Open</button>
+    <div id="msg" role="status"></div>
+  </form>
+</div>
+<div id="view" hidden>
+  <div id="bar">
+    <button class="jump" type="button" data-to="videos">Videos</button>
+    <button class="jump" type="button" data-to="stats">Stats</button>
+    <span id="age"></span>
+    <button type="button" id="lockbtn">Lock</button>
+  </div>
+  <div id="app"></div>
+</div>
+<script>
+{
+  const $ = s => document.querySelector(s);
+  const LS = "bk1";
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const urls = new Map();
+  let key = null, cur = null, built = null, timers = [];
+
+  const fromB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const toB64 = buf => { let s = ""; for (const b of new Uint8Array(buf)) s += String.fromCharCode(b); return btoa(s); };
+  const norm = p => p.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  const store = {
+    get() { try { return localStorage.getItem(LS); } catch (e) { return null; } },
+    set(v) { try { localStorage.setItem(LS, v); } catch (e) {} },
+    del() { try { localStorage.removeItem(LS); } catch (e) {} }
+  };
+
+  async function getJSON(u) {
+    const r = await fetch(u + "?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error(u + " answered " + r.status);
+    return r.json();
+  }
+  async function getBin(u) {
+    const r = await fetch(u);
+    if (!r.ok) throw new Error(u + " answered " + r.status);
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  async function open(buf) {
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.subarray(0, 12) }, key, buf.subarray(12)));
+  }
+  async function derive(pass) {
+    const k = await getJSON("k.json");
+    const base = await crypto.subtle.importKey("raw", enc.encode(norm(pass)), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: fromB64(k.salt), iterations: k.iter, hash: "SHA-256" },
+      base, { name: "AES-GCM", length: 256 }, true, ["decrypt"]);
+  }
+
+  function show(which) {
+    $("#lock").hidden = which !== "lock";
+    $("#view").hidden = which !== "view";
+  }
+  function say(t) { $("#msg").textContent = t; }
+
+  function ago(min) {
+    if (min < 1) return "just now";
+    if (min < 60) return min + " min ago";
+    const h = Math.floor(min / 60), m = min % 60;
+    return h + " h" + (m ? " " + m + " min" : "") + " ago";
+  }
+  function tick() {
+    if (!built) return;
+    const min = Math.max(0, Math.round((Date.now() - built) / 60000));
+    const el = $("#age");
+    el.textContent = "Updated " + ago(min) + (min > 80 ? " · laptop asleep or offline?" : "");
+    el.classList.toggle("stale", min > 80);
+  }
+
+  async function thumb(img) {
+    const t = img.dataset.t;
+    if (!/^[0-9a-f]{8,64}$/.test(t)) return;
+    let u = urls.get(t);
+    if (!u) {
+      u = (async () => URL.createObjectURL(new Blob([await open(await getBin("t/" + t + ".bin"))], { type: "image/jpeg" })))();
+      urls.set(t, u);
+    }
+    try { img.src = await u; } catch (e) { urls.delete(t); }
+  }
+  function thumbs() {
+    const imgs = [...document.querySelectorAll("#app img[data-t]")];
+    let i = 0;
+    const lane = async () => { while (i < imgs.length) await thumb(imgs[i++]); };
+    for (let n = 0; n < 6; n++) lane();
+  }
+
+  function render(p) {
+    $("#pstyle").textContent = p.css || "";
+    const app = $("#app");
+    const pos = [...app.querySelectorAll(".strip")].map(s => s.scrollLeft);
+    app.innerHTML = p.body || "";      // our own dashboard, built and sealed on the laptop
+    app.querySelectorAll(".strip").forEach((s, i) => { if (pos[i]) s.scrollLeft = pos[i]; });
+    const main = app.querySelector("main"), aside = app.querySelector("aside");
+    if (main) main.id = "videos";
+    if (aside) aside.id = "stats";
+    built = p.built ? new Date(p.built).getTime() : null;
+    tick();
+    show("view");
+    thumbs();
+  }
+
+  async function load(force) {
+    const m = await getJSON("m.json");
+    if (!force && m.d === cur) return;
+    const p = JSON.parse(dec.decode(await open(await getBin(m.d))));
+    cur = m.d;
+    render(p);
+  }
+
+  function start() {
+    timers.forEach(clearInterval);
+    timers = [setInterval(() => { if (document.visibilityState === "visible") load(false).catch(() => {}); }, 180000),
+              setInterval(tick, 30000)];
+  }
+
+  function lockNow() {
+    store.del();
+    key = null; cur = null; built = null;
+    timers.forEach(clearInterval); timers = [];
+    $("#app").innerHTML = "";
+    $("#pstyle").textContent = "";
+    for (const u of urls.values()) u.then(URL.revokeObjectURL).catch(() => {});
+    urls.clear();
+    say("");
+    show("lock");
+  }
+
+  $("#f").addEventListener("submit", async e => {
+    e.preventDefault();
+    const pass = $("#p").value;
+    if (!pass.trim() && !key) { say("Type the passphrase first."); return; }
+    const btn = $("#go");
+    btn.disabled = true; say("Opening…");
+    try {
+      if (!key) key = await derive(pass);
+      await load(true);
+      if ($("#rem").checked) store.set(toB64(await crypto.subtle.exportKey("raw", key)));
+      $("#p").value = ""; say("");
+      start();
+    } catch (err) {
+      if (err && err.name === "OperationError") { key = null; say("That passphrase is wrong."); }
+      else say("Couldn't load it (" + (err && err.message || err) + "). Check the connection and try again.");
+    } finally { btn.disabled = false; }
+  });
+  $("#p").addEventListener("input", () => { key = null; });
+  $("#lockbtn").addEventListener("click", lockNow);
+  document.querySelectorAll(".jump").forEach(b => b.addEventListener("click", () => {
+    const el = document.getElementById(b.dataset.to);
+    if (el) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 56, behavior: "smooth" });
+  }));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && key && cur) { tick(); load(false).catch(() => {}); }
+  });
+
+  (async () => {
+    if (!window.crypto || !crypto.subtle) { show("lock"); say("This browser can't open it (no WebCrypto)."); return; }
+    const saved = store.get();
+    if (saved) {
+      try {
+        key = await crypto.subtle.importKey("raw", fromB64(saved), { name: "AES-GCM" }, true, ["decrypt"]);
+        await load(true);
+        start();
+        return;
+      } catch (err) {
+        if (err && err.name === "OperationError") { store.del(); key = null; say("The passphrase has changed. Enter the new one."); }
+        else say("Couldn't load it (" + (err && err.message || err) + "). Tap Open to try again.");
+      }
+    }
+    show("lock");
+  })();
+}
+</script>
+</body>
+</html>
