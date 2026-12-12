@@ -1,0 +1,2 @@
+{"name":"Board","short_name":"Board","start_url":"./","scope":"./","display":"standalone","background_color":"#0c0e12","theme_color":"#0c0e12",
+ "icons":[{"src":"app_icon_180.png","sizes":"180x180","type":"image/png"},{"src":"app_icon_512.png","sizes":"512x512","type":"image/png","purpose":"any"}]}
